@@ -17,16 +17,16 @@ pub fn config(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #input
 
         // static status store
-        static #static_ident: atoman::State<atoman::Config<#struct_name>> = atoman::State::default();
+        static #static_ident: ::atoman::State<::atoman::Config<#struct_name>> = ::atoman::State::default();
 
         // helper impl for the structure.
         impl #struct_name {
             /// Reads & initializes the config
-            pub async fn init<P>(file_path: P) -> ::std::result::Result<(), Box<dyn ::std::error::Error + Send + Sync>>
+            pub async fn init<P>(file_path: P) -> ::std::result::Result<(), ::atoman::Error>
             where
                 P: ::std::convert::AsRef<::std::path::Path>,
             {
-                let conf = atoman::Config::<#struct_name>::new(file_path.as_ref()).await?;
+                let conf = ::atoman::Config::<#struct_name>::new(file_path.as_ref()).await?;
                 #static_ident.set(conf).await;
                 Ok(())
             }
@@ -37,28 +37,28 @@ pub fn config(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
 
             /// Returns global config instance (zero-copy reference)
-            pub fn get() -> ::std::sync::Arc<atoman::Config<#struct_name>> {
+            pub fn get() -> ::std::sync::Arc<::atoman::Config<#struct_name>> {
                 #static_ident.get()
             }
 
             /// Returns global config instance (guaranteed to be relevant)
-            pub async fn get_actual() -> ::std::sync::Arc<atoman::Config<#struct_name>> {
+            pub async fn get_actual() -> ::std::sync::Arc<::atoman::Config<#struct_name>> {
                 #static_ident.get()
             }
 
             /// Returns config state guard
-            pub async fn lock() -> atoman::StateGuard<atoman::Config<#struct_name>> {
+            pub async fn lock() -> ::atoman::StateGuard<::atoman::Config<#struct_name>> {
                 #static_ident.lock().await
             }
 
             /// Returns actual config file data
-            pub async fn read() -> ::std::result::Result<atoman::Config<#struct_name>, Box<dyn ::std::error::Error + Send + Sync>> {
+            pub async fn read() -> ::std::result::Result<::atoman::Config<#struct_name>, ::atoman::Error> {
                 let path = #static_ident.get().path().clone();
-                atoman::Config::<#struct_name>::read(path).await
+                ::atoman::Config::<#struct_name>::read(path).await
             }
 
             /// Updates config from file
-            pub async fn update() -> ::std::result::Result<bool, Box<dyn ::std::error::Error + Send + Sync>> {
+            pub async fn update() -> ::std::result::Result<bool, ::atoman::Error> {
                 let mut cfg = #static_ident.lock().await;
 
                 if cfg.check(0).await? {
