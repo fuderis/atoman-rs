@@ -1,10 +1,10 @@
-use crate::{State, prelude::*};
+use crate::prelude::*;
 
 use regex::Regex;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::{
@@ -27,11 +27,11 @@ const ANSI_MAGENTA: &str = "\x1b[35m";
 const ANSI_CYAN: &str = "\x1b[36m";
 const ANSI_GRAY: &str = "\x1b[90m";
 
-/// Main header regular expression compiled once via `State`.
+/// Main header regular expression, compiled once on first use.
 ///
 /// Also acts as the entry boundary detector: lines matching this header start a new `Log`,
 /// while subsequent non-matching lines are appended as multiline continuation.
-static HEADER_REGEX: State<Regex> = State::new(|| {
+static HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?x)
         ^(?P<time>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+
@@ -43,11 +43,29 @@ static HEADER_REGEX: State<Regex> = State::new(|| {
     .expect("valid log header regex")
 });
 
-static BRACKET_BLOCK_RE: State<Regex> =
-    State::new(|| Regex::new(r"\[([^\]]+)\]").expect("valid bracket block regex"));
+static BRACKET_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]").expect("valid bracket block regex"));
 
-static SPAN_BLOCK_RE: State<Regex> =
-    State::new(|| Regex::new(r"^([A-Za-z0-9_:-]+)\{([^}]*)\}$").expect("valid span block regex"));
+static SPAN_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([A-Za-z0-9_:-]+)\{([^}]*)\}$").expect("valid span block regex")
+});
+
+static TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\[[A-Za-z0-9_:-]+\])").expect("valid tag regex"));
+
+/// Extracts `key=value` and `"key": value` / `"key":"value"` pairs from log text.
+static PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?x)
+        (?:
+            "(?P<jk>[A-Za-z0-9_.-]+)"\s*:\s*"?(?P<jv>[^",\s\}\]]+)"?
+            |
+            \b(?P<kk>[A-Za-z0-9_.-]+)=(?:"(?P<kvq>[^"]+)"|(?P<kv>[^\s,\]\}]+))
+        )
+        "#,
+    )
+    .expect("valid log parameter regex")
+});
 
 /// Parsed span metadata extracted from a bracketed block like `[login{uid=1}]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -132,7 +150,7 @@ impl Log {
         };
 
         if span.params.is_empty() {
-            format!(" {ANSI_MAGENTA}[{}]{ANSI_RESET}", span.span)
+            format!(" {ANSI_BLUE}[{}]{ANSI_RESET}", span.span)
         } else {
             let mut pairs: Vec<String> = span
                 .params
@@ -141,7 +159,7 @@ impl Log {
                 .collect();
             pairs.sort();
             format!(
-                " {ANSI_MAGENTA}[{}{{{}}}]{ANSI_RESET}",
+                " {ANSI_BLUE}[{}{{{}}}]{ANSI_RESET}",
                 span.span,
                 pairs.join(", ")
             )
@@ -150,7 +168,7 @@ impl Log {
 
     fn format_sublevel(&self) -> String {
         match &self.sublevel {
-            Some(sub) => format!(" {ANSI_BLUE}[{sub}]{ANSI_RESET}"),
+            Some(sub) => format!(" {ANSI_MAGENTA}[{sub}]{ANSI_RESET}"),
             None => String::new(),
         }
     }
@@ -160,21 +178,18 @@ impl Log {
             return String::new();
         }
 
-        static TAG_RE: OnceLock<Regex> = OnceLock::new();
-        let tag_re = TAG_RE.get_or_init(|| Regex::new(r"(\[[A-Za-z0-9_:-]+\])").unwrap());
-
         let mut lines = self.message.lines();
         let mut out = String::from(" ");
 
         if let Some(first) = lines.next() {
-            let formatted_first = tag_re.replace_all(first, |c: &regex::Captures| {
+            let formatted_first = TAG_RE.replace_all(first, |c: &regex::Captures| {
                 format!("{ANSI_MAGENTA}{}{ANSI_RESET}", &c[1])
             });
             out.push_str(&formatted_first);
         }
 
         for extra in lines {
-            let formatted_extra = tag_re.replace_all(extra, |c: &regex::Captures| {
+            let formatted_extra = TAG_RE.replace_all(extra, |c: &regex::Captures| {
                 format!("{ANSI_CYAN}{ANSI_BOLD}{}{ANSI_RESET}", &c[1])
             });
             out.push_str(&format!("\n  {ANSI_DIM}│ {formatted_extra}{ANSI_RESET}"));
@@ -277,13 +292,13 @@ impl Source {
 }
 
 /// Asynchronous multi-source log tracing supervisor.
-pub struct Trace {
+pub struct Tracer {
     filters: Arc<RwLock<Filters>>,
     print_tx: mpsc::UnboundedSender<String>,
     _handles: Vec<JoinHandle<()>>,
 }
 
-impl Trace {
+impl Tracer {
     /// Starts tracing across all provided log sources without a custom handler.
     pub async fn trace(sources: Vec<Source>, poll_interval: Duration, filters: Filters) -> Self {
         Self::trace_with(sources, poll_interval, filters, |_| {}).await
@@ -354,7 +369,7 @@ impl Trace {
         print_tx: mpsc::UnboundedSender<String>,
         handler: LogHandler,
     ) {
-        let header_re = HEADER_REGEX.get();
+        let header_re = &*HEADER_REGEX;
         let mut current_file: Option<PathBuf> = None;
         let mut reader: Option<BufReader<File>> = None;
         let mut multiline_buf = String::new();
@@ -461,9 +476,9 @@ impl Trace {
         let mut sublevel = None;
         let mut params = HashMap::new();
 
-        for caps in BRACKET_BLOCK_RE.get().captures_iter(meta) {
+        for caps in BRACKET_BLOCK_RE.captures_iter(meta) {
             let inner = caps[1].trim();
-            if let Some(scaps) = SPAN_BLOCK_RE.get().captures(inner) {
+            if let Some(scaps) = SPAN_BLOCK_RE.captures(inner) {
                 let mut span_params = HashMap::new();
                 for pair in scaps[2].split(',') {
                     if let Some((k, v)) = pair.split_once('=') {
@@ -491,7 +506,7 @@ impl Trace {
 
     /// Parses raw multiline log text into a structured `Log` record.
     fn parse_log(source: &str, raw: &str) -> Log {
-        let re = HEADER_REGEX.get();
+        let re = &*HEADER_REGEX;
         let mut lines = raw.split('\n');
         let first_line = lines.next().unwrap_or("");
         let rest_lines: Vec<&str> = lines.collect();
@@ -556,25 +571,10 @@ impl Trace {
     }
 }
 
-/// Extracts `key=value` and `"key": value` / `"key":"value"` pairs from log text.
 fn extract_parameters(text: &str) -> HashMap<String, String> {
-    static PARAM_RE: OnceLock<Regex> = OnceLock::new();
-    let re = PARAM_RE.get_or_init(|| {
-        Regex::new(
-            r#"(?x)
-            (?:
-                "(?P<jk>[A-Za-z0-9_.-]+)"\s*:\s*"?(?P<jv>[^",\s\}\]]+)"?
-                |
-                \b(?P<kk>[A-Za-z0-9_.-]+)=(?:"(?P<kvq>[^"]+)"|(?P<kv>[^\s,\]\}]+))
-            )
-            "#,
-        )
-        .expect("valid log parameter regex")
-    });
-
     let mut params = HashMap::new();
 
-    for caps in re.captures_iter(text) {
+    for caps in PARAM_RE.captures_iter(text) {
         if let (Some(k), Some(v)) = (caps.name("jk"), caps.name("jv")) {
             params.insert(k.as_str().to_string(), v.as_str().to_string());
         } else if let Some(k) = caps.name("kk") {

@@ -1,10 +1,9 @@
-#![cfg(all(feature = "trace", feature = "logger"))]
-
 use atoman::{
     Logger, info, log,
-    time::{Duration, sleep},
-    trace::{Filters, Source, Trace},
+    tracer::{Filters, Source, Tracer},
 };
+use std::time::Duration;
+use tokio::time::sleep;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -31,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let filters = Filters::new(&[], &[("uid", "342")]);
 
     // start tracing with handler
-    let _tracer = Trace::trace(sources, Duration::from_millis(50), filters).await;
+    let _tracer = Tracer::trace(sources, Duration::from_millis(50), filters).await;
 
     // let background watcher initialize
     sleep(Duration::from_millis(100)).await;

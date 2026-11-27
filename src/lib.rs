@@ -17,26 +17,10 @@ pub mod state;
 pub use state::{State, StateGuard};
 
 pub mod shared;
-pub use shared::{SharedGuard, SharedGuardMut, SharedItem, SharedMap, SharedSet};
+pub use shared::{SharedMap, SharedSet};
 
 pub use arc_swap::{self, ArcSwap, ArcSwapAny};
-pub use once_cell::{self, sync::Lazy};
-
-#[cfg(feature = "re-export")]
-pub use atoman_macros::{main, test};
-
-#[cfg(feature = "re-export")]
-pub use tokio::{
-    self, fs, io, net,
-    process::{self, Command},
-    select,
-    sync::{self, Mutex, Notify, RwLock, Semaphore},
-    task::{self, JoinHandle, spawn, spawn_blocking},
-    time::{self, Duration, Instant, sleep, timeout},
-};
-
-#[cfg(feature = "stream")]
-pub use tokio_stream::{self, StreamExt};
+pub use dashmap;
 
 #[cfg(feature = "config")]
 pub mod config;
@@ -48,20 +32,7 @@ pub mod logger;
 #[cfg(feature = "logger")]
 pub use logger::*;
 
-#[cfg(feature = "trace")]
-pub mod trace;
-#[cfg(feature = "trace")]
-pub use trace::*;
-
-#[cfg(feature = "channel")]
-pub mod channel;
-#[cfg(feature = "channel")]
-pub use channel::*;
-
-/// Initializes static variable by 'once_cell::Lazy'.
-#[macro_export]
-macro_rules! lazy {
-    ($e:expr) => {
-        $crate::Lazy::new(|| $e)
-    };
-}
+#[cfg(feature = "tracer")]
+pub mod tracer;
+#[cfg(feature = "tracer")]
+pub use tracer::*;

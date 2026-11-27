@@ -1,18 +1,19 @@
 [package]
 name = "atoman"
-description = "A library for managing shared asynchronous data across threads. Provides safe concurrent access to application state with automatic synchronization and minimizes the need for manual lock management."
-keywords = ["atomic", "static", "flag", "state", "config"]
-categories = ["development-tools", "rust-patterns"]
-version = "0.14.2"
+description = "Static-friendly shared state: atomic flag, lock-free-read state, concurrent map and set, plus optional config files, async logger and log tracer."
+keywords = ["static", "state", "flag", "concurrent", "async"]
+categories = ["concurrency", "asynchronous", "rust-patterns"]
+version = "0.15.0"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/atoman-rs"
 readme = "README.md"
 edition = "2024"
+rust-version = "1.88"
 
 [workspace]
-members = ["crates/macros", "crates/config", "crates/log"]
-default-members = ["crates/macros", "crates/config", "crates/log"]
+members = ["crates/config", "crates/log"]
+default-members = [".", "crates/config", "crates/log"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -22,40 +23,51 @@ syn = { version = "2.0.100", features = ["full", "parsing", "extra-traits"] }
 heck = "0.4"
 
 [dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
+macron = { version = "0.8.1", features = ["derive"] }
 arc-swap = "1.8.0"
-once_cell = "1.21.3"
-macron = { version = "0.6.1", features = ["derive", "string", "async"] }
-tokio = { version = "1.49.0", features = ["full"] }
-tokio-stream = { version = "0.1.19", optional = true }
-ahash = "0.8.12"
+dashmap = "6.1.0"
 
-atoman-macros = { version = "0.1.1", optional = true }
-atoman-config = { version = "0.4.0", optional = true }
+atoman-config = { version = "0.5.0", optional = true }
 atoman-log = { version = "0.1.2", optional = true }
 
 serde = { version = "1.0.228", features = ["derive"], optional = true }
 serde_json = { version = "1.0.148", optional = true }
 toml = { version = "1.0.0", optional = true }
 
-log = { version = "0.4.29", optional = true }
-tracing = { version = "0.1.44", optional = true }
-tracing-subscriber = { version = "0.3.23", optional = true }
+tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry"], optional = true }
 
-chrono = { version = "0.4.42", features = ["serde"], optional = true }
+chrono = { version = "0.4.42", optional = true }
 bytes = { version = "1.11.1", optional = true }
 regex = { version = "1.12.3", optional = true }
 
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+
 [features]
-default = ["re-export"]
-full = ["stream", "channel", "config", "toml-config", "json-config", "logger", "trace"]
+default = []
+full = ["config", "json-config", "toml-config", "logger", "tracer"]
 
-re-export = ["dep:atoman-macros"]
-stream = ["dep:tokio-stream"]
-
+config = ["dep:atoman-config", "dep:serde", "dep:chrono", "tokio/fs"]
 json-config = ["config", "dep:serde_json"]
 toml-config = ["config", "dep:toml"]
-config = ["dep:atoman-config", "dep:serde", "dep:chrono"]
-logger = ["dep:atoman-log", "dep:tracing", "dep:tracing-subscriber",  "dep:chrono", "dep:bytes"]
 
-trace = ["dep:regex"]
-channel = ["dep:serde", "dep:serde_json"]
+logger = [
+    "dep:atoman-log", "dep:tracing", "dep:tracing-subscriber", "dep:chrono", "dep:bytes",
+    "tokio/fs", "tokio/io-util", "tokio/rt",
+]
+
+tracer = ["dep:regex", "tokio/fs", "tokio/io-util", "tokio/rt", "tokio/time"]
+
+[[example]]
+name = "config"
+required-features = ["toml-config"]
+
+[[example]]
+name = "logger"
+required-features = ["logger"]
+
+[[example]]
+name = "tracer"
+required-features = ["logger", "tracer"]

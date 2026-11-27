@@ -6,206 +6,163 @@
 [crates-io]: https://img.shields.io/badge/crates.io-fc8d62?style=for-the-badge&labelColor=555555&logo=rust
 [docs-rs]: https://img.shields.io/badge/docs.rs-66c2a5?style=for-the-badge&labelColor=555555&logo=docs.rs
 
-# Atoman (atomic state, flag and more..)
+# Atoman
 
-Atoman is a Rust library for safe concurrent access to static asynchronous data across your application. 
-It provides atomic flags and state wrappers with async setters, getters, and locking mechanisms, 
-bridging synchronous static variables with async runtimes like Tokio.<br>
+Small building blocks for **shared state in `static` items**, safe across threads and async tasks:
 
-It provides blocking methods alongside async APIs, enabling seamless use in both asynchronous (Tokio tasks) 
-and synchronous (threads/blocking code) contexts without deadlocks or runtime conflicts.
+* `Flag` – atomic boolean.
+* `State<T>` – lock-free reads, serialized copy-on-write updates.
+* `SharedMap` / `SharedSet` – lazy `static`-friendly wrappers over [`DashMap`] / [`DashSet`].
+* `Config` – config file (`TOML`/`JSON`) with atomic saves *(feature)*.
+* `Logger` – async file logger on top of `tracing` *(feature)*.
+* `Tracer` – follows log files and filters entries *(feature)*.
 
-## Features:
+[`DashMap`]: https://docs.rs/dashmap
+[`DashSet`]: https://docs.rs/dashmap
 
-* Global configuration management with file-based persistence (`TOML/JSON`).
-* Structured logging with async-safe output to files.
-* Real-time log file tracing using minimal memory stack.
-* Feature flags and shared state in async applications.
-* Data is stored in `Arc` for zero-copy access and thread safety.
+## Features
 
-## Examples:
+The core (`Flag`, `State`, `SharedMap`, `SharedSet`) needs only `tokio/sync`.
+Each module enables just the tokio parts it uses:
 
-### Atomic Flag
+| Feature       | Adds                         | tokio features                  |
+|---------------|------------------------------|---------------------------------|
+| `config`      | `Config` (needs a format)    | `fs`                            |
+| `toml-config` | `config` + TOML              | `fs`                            |
+| `json-config` | `config` + JSON              | `fs`                            |
+| `logger`      | `Logger`                     | `fs`, `io-util`, `rt`           |
+| `tracer`      | `Tracer`                     | `fs`, `io-util`, `rt`, `time`   |
+| `full`        | everything above             |                                 |
+
+## Examples
+
+### Flag
 ```rust
 use atoman::Flag;
 
-static STATUS: Flag = Flag::new(false);
+static BUSY: Flag = Flag::new(false);
 
 fn main() {
-    assert!(!STATUS.is_disabled());
+    // `enable` returns the previous value: exactly one caller sees `false`.
+    assert!(!BUSY.enable());
+    assert!(BUSY.is_enabled());
 
-    STATUS.enable();
-    assert!(STATUS.is_enabled());
-
-    STATUS.disable();
-    assert!(STATUS.is_disabled());
-
-    STATUS.set(true);
-    assert!(STATUS.is_enabled());
+    BUSY.disable();
+    {
+        let _guard = BUSY.guard(); // disabled again on drop
+        assert!(BUSY.is_enabled());
+    }
+    assert!(BUSY.is_disabled());
 }
 ```
 
-### Atomic State
+### State
 ```rust
 use atoman::State;
 
-static CONFIG: State<Config> = State::new(|| 10);
-
-#[derive(Default, Clone)]
-pub struct Config {
-    pub count: i32,
-}
+static COUNTER: State<u32> = State::new(|| 10);
 
 #[tokio::main]
 async fn main() {
-    assert_eq!(CONFIG.get().count, 10);
+    // reads never block
+    assert_eq!(*COUNTER.get(), 10);
 
-    CONFIG.set(Config { count: 15 }).await;
-    assert_eq!(CONFIG.get().count, 15);
+    COUNTER.set(15).await;
 
-    CONFIG.lock().await.count = 20;
-    assert_eq!(CONFIG.get().count, 20);
+    // writers are serialized; the value is cloned only on first mutation
+    *COUNTER.lock().await += 1;
+    assert_eq!(*COUNTER.get(), 16);
 }
 ```
 
-### Channel [feature `channel`]
+### SharedMap / SharedSet
+Both dereference to the `dashmap` type, so its whole API is available.
+Values are stored as is: if one needs a lock, choose it yourself,
+e.g. `SharedMap<K, Arc<tokio::sync::RwLock<V>>>`.
+
+> Don't keep a `get()`/`iter()` reference across an `.await`: clone the value
+> (or its `Arc`) out and drop the reference first.
+
 ```rust
-use atoman::channel;
+use atoman::{SharedMap, SharedSet};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (tx, mut rx) = channel::<i32>(Some(2));
+static USERS: SharedMap<u64, String> = SharedMap::new();
+static ONLINE: SharedSet<u64> = SharedSet::new();
 
-    tx.send(10).await?;
-    tx.send(20).await?;
+fn main() {
+    USERS.insert(1, "alice".into());
+    ONLINE.insert(1);
 
-    assert_eq!(rx.recv().await?, Some(10));
-    assert_eq!(rx.recv().await?, Some(20));
+    assert_eq!(*USERS.get(&1).unwrap(), "alice");
+    assert!(ONLINE.contains(&1));
 
-    tx.send_err("Custom error".into()).await?;
-
-    // Errors are returned as `None`.
-    assert_eq!(rx.recv().await?, None);
-
-    Ok(())
+    *USERS.entry(2).or_default() += "bob";
+    assert_eq!(USERS.len(), 2);
 }
 ```
 
-### Config [feature `config`]
-```rust
+### Config [feature `toml-config` / `json-config`]
+The format is chosen by the file extension.
+```rust,ignore
 use atoman::Config;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct Person {
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct App {
     name: String,
-    age: u32
-}
-
-impl Default for Person {
-    fn default() -> Self {
-        Self {
-            name: "Bob".to_owned(),
-            age: 23
-        }
-    }
+    port: u16,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut cfg = Config::<Person>::new(".test/person.toml").await?;
-    
-    assert_eq!(cfg.name, "Bob");
-    assert_eq!(cfg.age, 23);
+async fn main() -> atoman::Result<()> {
+    // reads the file, or creates it with defaults
+    let mut cfg = Config::<App>::new("conf/app.toml").await?;
 
-    cfg.age = 24;
-    assert_eq!(cfg.age, 24);
+    cfg.port = 8080;
+    cfg.save().await?; // atomic: temp file + rename
 
+    // pick up edits made by someone else
+    if cfg.check(1000).await? {
+        cfg.update().await?;
+    }
     Ok(())
 }
 ```
+For a global config see `#[atoman::config]` in [`examples/config.rs`](examples/config.rs).
 
 ### Logger [feature `logger`]
-```rust
-use atoman::{Logger, Level, info};
+```rust,ignore
+use atoman::{Level, Logger, info, log};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    Logger::init(".logs", 1000).await?;
-    Logger::set_level(Level::TRACE);
-        
-    info!("Hello, World!");
+async fn main() -> atoman::Result<()> {
+    Logger::init(".logs", 10).await?; // dir, number of log files to keep
+    Logger::set_level(Level::DEBUG).await;
 
+    handle(342);
+
+    Logger::flush().await; // before exit
     Ok(())
+}
+
+#[log(uid = %uid)] // wraps the function into a tracing span
+fn handle(uid: u64) {
+    info!("hello");
 }
 ```
 
-### Logs Tracing [feature `trace`]
-```rust
-use atoman::{Logger, Trace, info, log};
-use tokio::time::{Duration, sleep};
+### Tracer [feature `tracer`]
+```rust,ignore
+use atoman::tracer::{Filters, Source, Tracer};
+use std::time::Duration;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // init logger:
-    Logger::init(".logs", 1000).await?;
-    info!("Logger initialized!");
+async fn main() {
+    // name, log directory, print matches, skip existing content
+    let sources = vec![Source::new("app", ".logs", true, true)];
+    let filters = Filters::new(&[], &[("uid", "342")]);
 
-    // get log file path:
-    Logger::flush().await;
-    let log_path = Logger::path().unwrap();
-
-    // start log file tracing:
-    let trace_handle = tokio::spawn(async move {
-        info!("Tracing file: {}", log_path.display());
-
-        let trace = Trace::open(
-            log_path,
-            Duration::from_millis(50),
-            vec!["uid=342".to_string()],
-            true,
-        )
-        .await
-        .expect("Failed to open trace");
-
-        // read next lines:
-        let mut count = 0;
-        while count < 5 {
-            if let Some(lines) = trace.read().await {
-                for line in lines {
-                    println!("Traced line: {line}");
-                }
-                count += 1;
-            }
-        }
-
-        // fast check (without blocking thread):
-        for _ in 0..5 {
-            if let Some(lines) = trace.try_read().await {
-                for line in lines {
-                    println!("Traced line: {line}");
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
-        }
-    });
-
-    // wait for spawn thread:
-    sleep(Duration::from_millis(100)).await;
-
-    for i in 1..=15 {
-        handle(if i % 2 == 0 { 342 } else { 741 }, i);
-        sleep(Duration::from_millis(100)).await;
-    }
-
-    // waiting trace thread:
-    let _ = trace_handle.await;
-
-    Ok(())
-}
-
-#[log(skip(cicle))]
-fn handle(uid: u64, cicle: usize) {
-    info!("Test log {cicle}...");
+    let _tracer = Tracer::trace(sources, Duration::from_millis(100), filters).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
 }
 ```
 

@@ -1,120 +1,117 @@
 pub mod guard;
 pub use guard::StateGuard;
 
-use arc_swap::ArcSwapAny;
-use once_cell::sync::OnceCell;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use arc_swap::ArcSwap;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Semaphore;
 
-/// Internal state wrapper.
-///
-/// `Mutex<Arc<T>>` protects the modification process,
-/// while `ArcSwapAny` provides instant lock‑free reading (lock‑free read).
-#[derive(Clone)]
-pub struct StateWrap<T: Clone + Send + Sync> {
-    mutex: Arc<Mutex<()>>,
-    swap: Arc<ArcSwapAny<Arc<T>>>,
+/// Shared part of a state: a one-permit gate serializing writers
+/// and an `ArcSwap` giving lock-free reads.
+struct Inner<T> {
+    gate: Semaphore,
+    swap: ArcSwap<T>,
 }
 
-/// Atomic shared state with lock-free reading via `ArcSwap`.
-pub struct State<T: Clone + Send + Sync + 'static> {
-    wrap: OnceCell<StateWrap<T>>,
-    init_fn: fn() -> T,
-}
-
-impl<T: Clone + Send + Sync> State<T> {
-    /// Lazy initialization on first access.
-    fn get_or_init(&self) -> &StateWrap<T> {
-        self.wrap.get_or_init(|| {
-            let value = Arc::new((self.init_fn)());
-            StateWrap {
-                mutex: Arc::new(Mutex::new(())),
-                swap: Arc::new(ArcSwapAny::from(value)),
-            }
+impl<T> Inner<T> {
+    fn new(value: T) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Semaphore::new(1),
+            swap: ArcSwap::from_pointee(value),
         })
     }
 }
 
-impl<T: Clone + Send + Sync> State<T> {
-    /// Creates new state with custom initializator.
-    pub const fn new(init_fn: fn() -> T) -> Self {
+/// Atomic shared state: lock-free reads, serialized copy-on-write updates.
+///
+/// Can be used in a `static`; the value is created on first access.
+/// Cloning a `State` yields a handle to the same value.
+pub struct State<T: Clone + Send + Sync + 'static> {
+    cell: OnceLock<Arc<Inner<T>>>,
+    init: fn() -> T,
+}
+
+impl<T: Clone + Send + Sync + 'static> State<T> {
+    /// Creates a state whose initial value is produced lazily by `init`.
+    pub const fn new(init: fn() -> T) -> Self {
         Self {
-            wrap: OnceCell::new(),
-            init_fn,
+            cell: OnceLock::new(),
+            init,
         }
     }
 
-    /// Returns state guard asynchronously with lazy Copy-On-Write.
+    #[inline]
+    fn inner(&self) -> &Arc<Inner<T>> {
+        self.cell.get_or_init(|| Inner::new((self.init)()))
+    }
+
+    /// Waits for exclusive access and returns a write guard.
     pub async fn lock(&self) -> StateGuard<T> {
-        let wrap = self.get_or_init().clone();
-        let _guard = wrap.mutex.lock_owned().await;
-        let current_arc = wrap.swap.load_full();
+        let inner = Arc::clone(self.inner());
 
-        StateGuard {
-            _guard,
-            swap: wrap.swap.clone(),
-            current_arc,
-            mutated_data: None,
-            counter: 0,
-        }
+        // The gate is never closed. The permit is forgotten and handed back
+        // by `StateGuard::drop`; nothing awaits between acquiring and wrapping it.
+        inner
+            .gate
+            .acquire()
+            .await
+            .expect("state gate is never closed")
+            .forget();
+
+        let current = inner.swap.load_full();
+        StateGuard::new(inner, current)
     }
 
-    /// Sets new value to state asynchronously.
+    /// Sets a new value, waiting for the active guard (if any) to finish.
     pub async fn set(&self, value: T) {
-        let wrap = self.get_or_init();
-        let _ = wrap.mutex.lock().await;
-        wrap.swap.store(Arc::new(value));
+        self.lock().await.replace(value);
     }
 
-    /// Sets new value to state synchronously.
+    /// Sets a new value from synchronous code.
+    ///
+    /// Does not wait for an active guard: if one exists, its changes
+    /// published later will overwrite this value.
     pub fn blocking_set(&self, value: T) {
-        let wrap = self.get_or_init();
-        let _ = wrap.mutex.blocking_lock();
-        wrap.swap.store(Arc::new(value));
+        self.inner().swap.store(Arc::new(value));
     }
 
-    /// Returns state value instantly without checking locks (Lock-free).
+    /// Returns the current value without any locking.
     #[inline]
     pub fn get(&self) -> Arc<T> {
-        self.get_or_init().swap.load_full()
+        self.inner().swap.load_full()
     }
 
-    /// Returns state value with locking state (guarantees relevance).
+    /// Returns the value after the active guard (if any) has finished.
     pub async fn get_locked(&self) -> Arc<T> {
-        let wrap = self.get_or_init();
-        let _ = wrap.mutex.lock();
-
-        wrap.swap.load_full()
+        let guard = self.lock().await;
+        Arc::clone(&guard.current)
     }
 
-    /// Returns clone of state value instantly without locks.
+    /// Returns a clone of the current value without any locking.
     #[inline]
     pub fn get_cloned(&self) -> T {
-        self.get().as_ref().clone()
+        T::clone(&self.get())
     }
 }
 
 impl<T: Clone + Send + Sync + 'static> Clone for State<T> {
     fn clone(&self) -> Self {
-        let wrap = self.get_or_init();
-
-        let new_wrap = OnceCell::new();
-        let _ = new_wrap.set(wrap.clone());
-
+        let cell = OnceLock::new();
+        let _ = cell.set(Arc::clone(self.inner()));
         Self {
-            wrap: new_wrap,
-            init_fn: self.init_fn,
+            cell,
+            init: self.init,
         }
     }
 }
 
 impl<T: Default + Clone + Send + Sync + 'static> State<T> {
+    /// `const` default, usable in statics.
     pub const fn default() -> Self {
         Self::new(T::default)
     }
 }
 
-impl<T: Default + Clone + Send + Sync> Default for State<T> {
+impl<T: Default + Clone + Send + Sync + 'static> Default for State<T> {
     fn default() -> Self {
         Self::new(T::default)
     }
@@ -122,29 +119,23 @@ impl<T: Default + Clone + Send + Sync> Default for State<T> {
 
 impl<T: Clone + Send + Sync + 'static> From<T> for State<T> {
     fn from(value: T) -> Self {
-        let wrap = StateWrap {
-            mutex: Arc::new(Mutex::new(())),
-            swap: Arc::new(ArcSwapAny::from(Arc::new(value))),
-        };
-
-        let once = OnceCell::new();
-        let _ = once.set(wrap);
-
+        let cell = OnceLock::new();
+        let _ = cell.set(Inner::new(value));
         Self {
-            wrap: once,
-            init_fn: || unreachable!("State initialised via From<T>"),
+            cell,
+            init: || unreachable!("State initialised via From<T>"),
         }
     }
 }
 
-impl<T: Clone + Send + Sync + std::fmt::Debug> std::fmt::Debug for State<T> {
+impl<T: Clone + Send + Sync + std::fmt::Debug + 'static> std::fmt::Debug for State<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", &self.get())
+        std::fmt::Debug::fmt(&*self.get(), f)
     }
 }
 
-impl<T: Clone + Send + Sync + std::fmt::Display> std::fmt::Display for State<T> {
+impl<T: Clone + Send + Sync + std::fmt::Display + 'static> std::fmt::Display for State<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", &self.get())
+        std::fmt::Display::fmt(&*self.get(), f)
     }
 }

@@ -1,4 +1,3 @@
-#![cfg(feature = "config")]
 use serde::{Deserialize, Serialize};
 
 #[atoman::config]
