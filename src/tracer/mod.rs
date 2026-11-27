@@ -478,30 +478,65 @@ impl Tracer {
 
         for caps in BRACKET_BLOCK_RE.captures_iter(meta) {
             let inner = caps[1].trim();
-            if let Some(scaps) = SPAN_BLOCK_RE.captures(inner) {
-                let mut span_params = HashMap::new();
-                for pair in scaps[2].split(',') {
-                    if let Some((k, v)) = pair.split_once('=') {
-                        let k = k.trim().trim_matches('"');
-                        let v = v.trim().trim_matches('"');
-                        if !k.is_empty() {
-                            span_params.insert(k.to_string(), v.to_string());
-                            params.insert(k.to_string(), v.to_string());
-                        }
+
+            if inner.contains("->") {
+                let mut names = Vec::new();
+                let mut all_span_params = HashMap::new();
+
+                for part in inner.split("->") {
+                    let part = part.trim();
+                    if let Some(scaps) = SPAN_BLOCK_RE.captures(part) {
+                        names.push(scaps[1].to_string());
+                        Self::collect_kv_pairs(&scaps[2], &mut all_span_params, &mut params);
+                    } else if !part.is_empty() {
+                        names.push(part.to_string());
                     }
                 }
+
+                if span.is_none() && !names.is_empty() {
+                    span = Some(LogSpan {
+                        span: names.join(" -> "),
+                        params: all_span_params,
+                    });
+                }
+            } else if let Some(scaps) = SPAN_BLOCK_RE.captures(inner) {
+                let mut span_params = HashMap::new();
+                Self::collect_kv_pairs(&scaps[2], &mut span_params, &mut params);
+
                 if span.is_none() {
                     span = Some(LogSpan {
                         span: scaps[1].to_string(),
                         params: span_params,
                     });
                 }
+            } else if span.is_none() {
+                span = Some(LogSpan {
+                    span: inner.to_string(),
+                    params: HashMap::new(),
+                });
             } else if sublevel.is_none() {
                 sublevel = Some(inner.to_string());
             }
         }
 
         (span, sublevel, params)
+    }
+
+    fn collect_kv_pairs(
+        raw_pairs: &str,
+        span_params: &mut HashMap<String, String>,
+        params: &mut HashMap<String, String>,
+    ) {
+        for pair in raw_pairs.split(',') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let k = k.trim().trim_matches('"');
+                let v = v.trim().trim_matches('"');
+                if !k.is_empty() {
+                    span_params.insert(k.to_string(), v.to_string());
+                    params.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
     }
 
     /// Parses raw multiline log text into a structured `Log` record.
