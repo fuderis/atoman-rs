@@ -471,6 +471,10 @@ impl Tracer {
         buffer.clear();
     }
 
+    fn is_header_name(name: &str) -> bool {
+        name.chars().next().is_some_and(|c| c.is_uppercase())
+    }
+
     fn parse_meta_blocks(meta: &str) -> (Option<LogSpan>, Option<String>, HashMap<String, String>) {
         let mut span = None;
         let mut sublevel = None;
@@ -508,6 +512,14 @@ impl Tracer {
                         span: scaps[1].to_string(),
                         params: span_params,
                     });
+                }
+            } else if Self::is_header_name(inner) {
+                match &mut sublevel {
+                    None => sublevel = Some(inner.to_string()),
+                    Some(existing) => {
+                        existing.push_str(", ");
+                        existing.push_str(inner);
+                    }
                 }
             } else if span.is_none() {
                 span = Some(LogSpan {
