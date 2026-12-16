@@ -13,7 +13,7 @@ Small building blocks for **shared state in `static` items**, safe across thread
 * `Flag` – atomic boolean.
 * `State<T>` – lock-free reads, serialized copy-on-write updates.
 * `SharedMap` / `SharedSet` – lazy `static`-friendly wrappers over [`DashMap`] / [`DashSet`].
-* `Config` – config file (`TOML`/`JSON`) with atomic saves *(feature)*.
+* `Config` / `ConfigExt` – global config file (`TOML`/`JSON`) with atomic saves *(feature)*.
 * `Logger` – async file logger on top of `tracing` *(feature)*.
 * `Tracer` – follows log files and filters entries *(feature)*.
 
@@ -102,32 +102,42 @@ fn main() {
 ```
 
 ### Config [feature `toml-config` / `json-config`]
-The format is chosen by the file extension.
+`#[derive(Config)]` turns a struct into a global config file. The format is chosen by the file extension.
 ```rust,ignore
-use atoman::Config;
+use atoman::{Config, ConfigExt};
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, Config)]
 struct App {
-    name: String,
+    /// Listen port.
     port: u16,
 }
 
 #[tokio::main]
 async fn main() -> atoman::Result<()> {
     // reads the file, or creates it with defaults
-    let mut cfg = Config::<App>::new("conf/app.toml").await?;
+    App::init("conf/app.toml").await?;
+    println!("{}", App::get().port); // lock-free read
 
-    cfg.port = 8080;
-    cfg.save().await?; // atomic: temp file + rename
+    {
+        let mut app = App::lock().await;
+        app.port = 8080;
+        app.save().await?; // atomic: temp file + rename
+    }
 
     // pick up edits made by someone else
-    if cfg.check(1000).await? {
-        cfg.update().await?;
-    }
+    App::update().await?;
     Ok(())
 }
 ```
-For a global config see `#[atoman::config]` in [`examples/config.rs`](examples/config.rs).
+The file work (`save`, `read`, `write`, `check`, `update`, ...) is implemented by default in the `ConfigExt` trait;
+the derive adds only `init`, `get` and `lock`.
+
+Doc comments (`///`) of the struct and its fields are written to a `TOML` file as `#` comments on creation,
+and comments already in the file are kept on every save. Enums and nested structs of the config
+use `#[derive(Config)]` too (nested structs also need `#[config(nested)]`, enums list their unit variants).
+`serde` attributes `rename`, `rename_all`, `skip`, `flatten` are respected. `JSON` has no comments.
+
+See [`examples/config.rs`](examples/config.rs).
 
 ### Logger [feature `logger`]
 ```rust,ignore
@@ -135,7 +145,7 @@ use atoman::{Level, Logger, info, log};
 
 #[tokio::main]
 async fn main() -> atoman::Result<()> {
-    Logger::init(".logs", 10).await?; // dir, number of log files to keep
+    Logger::init(".app/logs", 10).await?; // dir, number of log files to keep
     Logger::set_level(Level::DEBUG).await;
 
     handle(342);
@@ -158,7 +168,7 @@ use std::time::Duration;
 #[tokio::main]
 async fn main() {
     // name, log directory, print matches, skip existing content
-    let sources = vec![Source::new("app", ".logs", true, true)];
+    let sources = vec![Source::new("app", ".app/logs", true, true)];
     let filters = Filters::new(&[], &[("uid", "342")]);
 
     let _tracer = Tracer::trace(sources, Duration::from_millis(100), filters).await;

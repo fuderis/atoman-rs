@@ -3,7 +3,7 @@ name = "atoman"
 description = "Static-friendly shared state: atomic flag, lock-free-read state, concurrent map and set, plus optional config files, async logger and log tracer."
 keywords = ["static", "state", "flag", "concurrent", "async"]
 categories = ["concurrency", "asynchronous", "rust-patterns"]
-version = "0.15.4"
+version = "0.16.0"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/atoman-rs"
@@ -28,7 +28,7 @@ macron = { version = "0.8.1", features = ["derive"] }
 arc-swap = "1.8.0"
 dashmap = "6.1.0"
 
-atoman-config = { version = "0.5.1", optional = true }
+atoman-config = { version = "0.6.0", path = "crates/config", optional = true }
 atoman-log = { version = "0.1.2", optional = true }
 
 serde = { version = "1.0.228", features = ["derive"], optional = true }
@@ -41,6 +41,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 chrono = { version = "0.4.42", optional = true }
 bytes = { version = "1.11.1", optional = true }
 regex = { version = "1.12.3", optional = true }
+toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
@@ -51,7 +52,7 @@ full = ["config", "json-config", "toml-config", "logger", "tracer"]
 
 config = ["dep:atoman-config", "dep:serde", "dep:chrono", "tokio/fs"]
 json-config = ["config", "dep:serde_json"]
-toml-config = ["config", "dep:toml"]
+toml-config = ["config", "dep:toml", "dep:toml_edit"]
 
 logger = [
     "dep:atoman-log", "dep:tracing", "dep:tracing-subscriber", "dep:chrono", "dep:bytes",

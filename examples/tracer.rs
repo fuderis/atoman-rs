@@ -8,7 +8,7 @@ use tokio::time::sleep;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // init logger for test
-    Logger::init(".logs", 1000).await?;
+    Logger::init(".app/logs", 1000).await?;
     info!("Logger initialized!");
 
     // flush and resolve log directory
@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // configure source and filters
-    let sources = vec![Source::new("TRACED", ".logs", true, true)];
+    let sources = vec![Source::new("TRACED", ".app/logs", true, true)];
     let filters = Filters::new(&[], &[("uid", "342")]);
 
     // start tracing with handler

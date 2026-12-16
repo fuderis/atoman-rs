@@ -4,7 +4,7 @@ use atoman::{Level, Logger, Span, error, info, log, warn};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // init logger:
-    Logger::init(".logs", 1000).await?;
+    Logger::init(".app/logs", 1000).await?;
     Logger::set_level(Level::INFO).await;
 
     // handle request:

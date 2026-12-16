@@ -1,9 +1,12 @@
+use atoman::{Config, ConfigExt};
 use serde::{Deserialize, Serialize};
 
-#[atoman::config]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Application options.
+#[derive(Debug, Clone, Serialize, Deserialize, Config)]
 pub struct Options {
+    /// User name.
     pub name: String,
+    /// User age.
     pub age: u32,
 }
 
@@ -18,13 +21,13 @@ impl ::std::default::Default for Options {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    // initialize the global config using the auto‑generated init() method.
-    Options::init("options.toml").await?;
+    // initialize the global config using the generated init() method.
+    Options::init(".app/options.toml").await?;
 
     // printing the data
     println!("{:?}", Options::get());
 
-    // access to fields via Deref from Arc<Config<T>>
+    // access to fields via the Arc<Options> (lock-free)
     assert_eq!(Options::get().name, "Bob");
     assert_eq!(Options::get().age, 23);
 
@@ -32,7 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     {
         let mut cfg = Options::lock().await;
         cfg.age = 24;
-        cfg.save().await?; // write it atomically to the disk.
+        cfg.save().await?; // write it atomically to the disk (ConfigExt).
     }
 
     // checking the updated value
