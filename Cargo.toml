@@ -3,7 +3,7 @@ name = "atoman"
 description = "Static-friendly shared state: atomic flag, lock-free-read state, concurrent map and set, plus optional config files, async logger and log tracer."
 keywords = ["static", "state", "flag", "concurrent", "async"]
 categories = ["concurrency", "asynchronous", "rust-patterns"]
-version = "0.15.3"
+version = "0.15.4"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/atoman-rs"
@@ -28,7 +28,7 @@ macron = { version = "0.8.1", features = ["derive"] }
 arc-swap = "1.8.0"
 dashmap = "6.1.0"
 
-atoman-config = { version = "0.5.0", optional = true }
+atoman-config = { version = "0.5.1", optional = true }
 atoman-log = { version = "0.1.2", optional = true }
 
 serde = { version = "1.0.228", features = ["derive"], optional = true }
