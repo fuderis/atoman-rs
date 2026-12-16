@@ -1,0 +1,353 @@
+use crate::prelude::*;
+
+use regex::Regex;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
+
+pub(super) const ANSI_RESET: &str = "\x1b[0m";
+pub(super) const ANSI_BOLD: &str = "\x1b[1m";
+pub(super) const ANSI_DIM: &str = "\x1b[2m";
+pub(super) const ANSI_TIME: &str = "\x1b[38;5;248m";
+pub(super) const ANSI_RED: &str = "\x1b[31m";
+pub(super) const ANSI_GREEN: &str = "\x1b[32m";
+pub(super) const ANSI_YELLOW: &str = "\x1b[33m";
+pub(super) const ANSI_BLUE: &str = "\x1b[34m";
+pub(super) const ANSI_MAGENTA: &str = "\x1b[35m";
+pub(super) const ANSI_CYAN: &str = "\x1b[36m";
+pub(super) const ANSI_GRAY: &str = "\x1b[90m";
+
+static TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\[[A-Za-z0-9_:-]+\])").expect("valid tag regex"));
+
+/// Main header regular expression, compiled once on first use.
+///
+/// Also acts as the entry boundary detector: lines matching this header start a new `Log`,
+/// while subsequent non-matching lines are appended as multiline continuation.
+pub(super) static HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?x)
+        ^(?P<time>\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+
+        (?P<level>TRACE|DEBUG|INFO|WARN|WARNING|ERROR|ERR|FATAL)
+        (?P<meta>(?:\s*\[[^\]]+\])*)
+        (?:\s+(?P<msg>[^\r\n]*))?
+        ",
+    )
+    .expect("valid log header regex")
+});
+
+/// Extracts `key=value` and `"key": value` / `"key":"value"` pairs from log text.
+static PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?x)
+        (?:
+            "(?P<jk>[A-Za-z0-9_.-]+)"\s*:\s*"?(?P<jv>[^",\s\}\]]+)"?
+            |
+            \b(?P<kk>[A-Za-z0-9_.-]+)=(?:"(?P<kvq>[^"]+)"|(?P<kv>[^\s,\]\}]+))
+        )
+        "#,
+    )
+    .expect("valid log parameter regex")
+});
+
+static BRACKET_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]").expect("valid bracket block regex"));
+
+static SPAN_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([A-Za-z0-9_:-]+)\{([^}]*)\}$").expect("valid span block regex")
+});
+
+/// Callback handler invoked for each matched and parsed log entry.
+pub type LogHandler = Arc<dyn Fn(Log) + Send + Sync + 'static>;
+
+/// Parsed span metadata extracted from a bracketed block like `[login{uid=1}]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LogSpan {
+    /// Span name (e.g. `login` or `handle`).
+    pub span: String,
+    /// Key-value parameters attached to the span.
+    pub params: HashMap<String, String>,
+}
+
+/// Parsed log entry with ANSI-colored `Display` representation.
+#[derive(Debug, Display, Clone)]
+#[display(
+    fmt = "{ANSI_BOLD}[{source}]{ANSI_RESET}{ts}{lvl}{span_part}{sub}{msg}",
+    ts = self.format_timestamp(),
+    lvl = self.format_level(),
+    span_part = self.format_span(),
+    sub = self.format_sublevel(),
+    msg = self.format_message(),
+)]
+pub struct Log {
+    /// Name or identifier of the log source.
+    pub source: String,
+    /// Timestamp extracted from the log entry header, if present.
+    pub timestamp: Option<String>,
+    /// Log severity level (e.g. INFO, WARN, ERROR).
+    pub level: Option<String>,
+    /// Optional span with its name and parameters.
+    pub span: Option<LogSpan>,
+    /// Optional sublevel / component / module tag.
+    pub sublevel: Option<String>,
+    /// Log message payload (including multiline continuation lines).
+    pub message: String,
+    /// Extracted key-value parameters from the log entry for easy filtering/inspection.
+    pub parameters: HashMap<String, String>,
+}
+
+impl Log {
+    /// Parses raw multiline log text into a structured `Log` record.
+    pub fn parse(source: &str, raw: &str) -> Self {
+        let re = &*HEADER_REGEX;
+        let mut lines = raw.split('\n');
+        let first_line = lines.next().unwrap_or("");
+        let rest_lines: Vec<&str> = lines.collect();
+
+        if let Some(caps) = re.captures(first_line) {
+            let timestamp = caps.name("time").map(|m| m.as_str().to_string());
+            let level = caps
+                .name("level")
+                .map(|m| normalize_level(m.as_str()).to_string());
+
+            let meta = caps.name("meta").map(|m| m.as_str()).unwrap_or("");
+            let (span, sublevel, mut parameters) = Self::parse_meta_blocks(meta);
+
+            let first_msg = caps.name("msg").map(|m| m.as_str()).unwrap_or("");
+            let mut message = String::from(first_msg);
+            if !rest_lines.is_empty() {
+                if !message.is_empty() {
+                    message.push('\n');
+                }
+                message.push_str(&rest_lines.join("\n"));
+            }
+
+            for (k, v) in extract_parameters(raw) {
+                parameters.entry(k).or_insert(v);
+            }
+
+            Self {
+                source: source.to_string(),
+                timestamp,
+                level,
+                span,
+                sublevel,
+                message,
+                parameters,
+            }
+        } else {
+            Self {
+                source: source.to_string(),
+                timestamp: None,
+                level: None,
+                span: None,
+                sublevel: None,
+                message: raw.to_string(),
+                parameters: extract_parameters(raw),
+            }
+        }
+    }
+
+    /// Checks whether all given `(key, value)` pairs match parsed parameters.
+    pub fn has_params(&self, expected: &[(String, String)]) -> bool {
+        expected.iter().all(|(k, v)| {
+            self.parameters.get(k).is_some_and(|actual| actual == v)
+                || self
+                    .span
+                    .as_ref()
+                    .and_then(|s| s.params.get(k))
+                    .is_some_and(|actual| actual == v)
+        })
+    }
+
+    fn parse_meta_blocks(meta: &str) -> (Option<LogSpan>, Option<String>, HashMap<String, String>) {
+        let mut span = None;
+        let mut sublevel = None;
+        let mut params = HashMap::new();
+
+        for caps in BRACKET_BLOCK_RE.captures_iter(meta) {
+            let inner = caps[1].trim();
+
+            if inner.contains("->") {
+                let mut names = Vec::new();
+                let mut all_span_params = HashMap::new();
+
+                for part in inner.split("->") {
+                    let part = part.trim();
+                    if let Some(scaps) = SPAN_BLOCK_RE.captures(part) {
+                        names.push(scaps[1].to_string());
+                        Self::collect_kv_pairs(&scaps[2], &mut all_span_params, &mut params);
+                    } else if !part.is_empty() {
+                        names.push(part.to_string());
+                    }
+                }
+
+                if span.is_none() && !names.is_empty() {
+                    span = Some(LogSpan {
+                        span: names.join(" -> "),
+                        params: all_span_params,
+                    });
+                }
+            } else if let Some(scaps) = SPAN_BLOCK_RE.captures(inner) {
+                let mut span_params = HashMap::new();
+                Self::collect_kv_pairs(&scaps[2], &mut span_params, &mut params);
+
+                if span.is_none() {
+                    span = Some(LogSpan {
+                        span: scaps[1].to_string(),
+                        params: span_params,
+                    });
+                }
+            } else if Self::is_header_name(inner) {
+                match &mut sublevel {
+                    None => sublevel = Some(inner.to_string()),
+                    Some(existing) => {
+                        existing.push_str(", ");
+                        existing.push_str(inner);
+                    }
+                }
+            } else if span.is_none() {
+                span = Some(LogSpan {
+                    span: inner.to_string(),
+                    params: HashMap::new(),
+                });
+            } else if sublevel.is_none() {
+                sublevel = Some(inner.to_string());
+            }
+        }
+
+        (span, sublevel, params)
+    }
+
+    fn collect_kv_pairs(
+        raw_pairs: &str,
+        span_params: &mut HashMap<String, String>,
+        params: &mut HashMap<String, String>,
+    ) {
+        for pair in raw_pairs.split(',') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let k = k.trim().trim_matches('"');
+                let v = v.trim().trim_matches('"');
+                if !k.is_empty() {
+                    span_params.insert(k.to_string(), v.to_string());
+                    params.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+
+    fn is_header_name(name: &str) -> bool {
+        name.chars().next().is_some_and(|c| c.is_uppercase())
+    }
+
+    fn format_timestamp(&self) -> String {
+        match &self.timestamp {
+            Some(ts) => format!(" {ANSI_TIME}{ts}{ANSI_RESET}"),
+            None => String::new(),
+        }
+    }
+
+    fn format_level(&self) -> String {
+        let Some(lvl) = &self.level else {
+            return String::new();
+        };
+
+        let clr = match lvl.as_str() {
+            "ERROR" | "FATAL" => ANSI_RED,
+            "WARN" => ANSI_YELLOW,
+            "INFO" => ANSI_GREEN,
+            "DEBUG" => ANSI_BLUE,
+            "TRACE" => ANSI_GRAY,
+            _ => "",
+        };
+
+        if clr.is_empty() {
+            format!(" {lvl}")
+        } else {
+            format!(" {clr}{lvl}{ANSI_RESET}")
+        }
+    }
+
+    fn format_span(&self) -> String {
+        let Some(span) = &self.span else {
+            return String::new();
+        };
+
+        if span.params.is_empty() {
+            format!(" {ANSI_BLUE}[{}]{ANSI_RESET}", span.span)
+        } else {
+            let mut pairs: Vec<String> = span
+                .params
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            pairs.sort();
+            format!(
+                " {ANSI_BLUE}[{}{{{}}}]{ANSI_RESET}",
+                span.span,
+                pairs.join(", ")
+            )
+        }
+    }
+
+    fn format_sublevel(&self) -> String {
+        match &self.sublevel {
+            Some(sub) => format!(" {ANSI_MAGENTA}[{sub}]{ANSI_RESET}"),
+            None => String::new(),
+        }
+    }
+
+    fn format_message(&self) -> String {
+        if self.message.is_empty() {
+            return String::new();
+        }
+
+        let mut lines = self.message.lines();
+        let mut out = String::from(" ");
+
+        if let Some(first) = lines.next() {
+            let formatted_first = TAG_RE.replace_all(first, |c: &regex::Captures| {
+                format!("{ANSI_MAGENTA}{}{ANSI_RESET}", &c[1])
+            });
+            out.push_str(&formatted_first);
+        }
+
+        for extra in lines {
+            let formatted_extra = TAG_RE.replace_all(extra, |c: &regex::Captures| {
+                format!("{ANSI_CYAN}{ANSI_BOLD}{}{ANSI_RESET}", &c[1])
+            });
+            out.push_str(&format!("\n  {ANSI_DIM}│ {formatted_extra}{ANSI_RESET}"));
+        }
+
+        out
+    }
+}
+
+fn extract_parameters(text: &str) -> HashMap<String, String> {
+    let mut params = HashMap::new();
+
+    for caps in PARAM_RE.captures_iter(text) {
+        if let (Some(k), Some(v)) = (caps.name("jk"), caps.name("jv")) {
+            params.insert(k.as_str().to_string(), v.as_str().to_string());
+        } else if let Some(k) = caps.name("kk") {
+            let val = caps
+                .name("kvq")
+                .or_else(|| caps.name("kv"))
+                .map(|m| m.as_str().to_string());
+            if let Some(v) = val {
+                params.insert(k.as_str().to_string(), v);
+            }
+        }
+    }
+
+    params
+}
+
+fn normalize_level(level: &str) -> &str {
+    match level {
+        "ERR" => "ERROR",
+        "WARNING" => "WARN",
+        other => other,
+    }
+}

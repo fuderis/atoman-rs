@@ -3,7 +3,7 @@ name = "atoman"
 description = "Static-friendly shared state: atomic flag, lock-free-read state, concurrent map and set, plus optional config files, async logger and log tracer."
 keywords = ["static", "state", "flag", "concurrent", "async"]
 categories = ["concurrency", "asynchronous", "rust-patterns"]
-version = "0.15.2"
+version = "0.15.3"
 license = "MIT"
 authors = ["Bulat Sh. <synapdrake@ya.ru>"]
 repository = "https://github.com/fuderis/atoman-rs"
@@ -58,7 +58,7 @@ logger = [
     "tokio/fs", "tokio/io-util", "tokio/rt",
 ]
 
-tracer = ["dep:regex", "tokio/fs", "tokio/io-util", "tokio/rt", "tokio/time"]
+tracer = ["dep:regex", "dep:chrono", "tokio/fs", "tokio/io-util", "tokio/rt", "tokio/time"]
 
 [[example]]
 name = "config"

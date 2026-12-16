@@ -37,12 +37,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     for i in 1..=15 {
         handle(if i % 2 == 0 { 342 } else { 741 }, i);
-        Logger::flush().await;
-        sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(50)).await;
     }
+    Logger::flush().await;
 
     // give trace workers time to flush remaining entries
-    sleep(Duration::from_millis(250)).await;
+    sleep(Duration::from_millis(1500)).await;
 
     Ok(())
 }
