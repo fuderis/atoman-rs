@@ -46,6 +46,12 @@ pub fn config(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 #static_ident.lock().await
             }
 
+            /// Parses config from a raw text using the path from the global state (does not modify the state).
+            pub fn parse(contents: &str) -> ::std::result::Result<::atoman::Config<#struct_name>, ::atoman::Error> {
+                let path = #static_ident.get().path().clone();
+                ::atoman::Config::<#struct_name>::parse(path, contents)
+            }
+
             /// Returns actual config file data.
             pub async fn read() -> ::std::result::Result<::atoman::Config<#struct_name>, ::atoman::Error> {
                 let path = #static_ident.get().path().clone();

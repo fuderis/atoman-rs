@@ -34,7 +34,7 @@ name = "atoman"
 version = "0.15.3"
 dependencies = [
  "arc-swap",
- "atoman-config 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "atoman-config 0.5.0",
  "atoman-log 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "bytes",
  "chrono",
@@ -52,6 +52,8 @@ dependencies = [
 [[package]]
 name = "atoman-config"
 version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3fcf158b8bb4edb95646c8f3028c01ad8fbb776c8d10f32ce45ab38836d7b6d"
 dependencies = [
  "heck 0.4.1",
  "proc-macro2",
@@ -61,9 +63,7 @@ dependencies = [
 
 [[package]]
 name = "atoman-config"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3fcf158b8bb4edb95646c8f3028c01ad8fbb776c8d10f32ce45ab38836d7b6d"
+version = "0.5.1"
 dependencies = [
  "heck 0.4.1",
  "proc-macro2",
