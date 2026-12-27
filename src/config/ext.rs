@@ -69,6 +69,31 @@ pub trait ConfigExt:
         Self::parse_as(Self::path(), contents)
     }
 
+    /// Serializes config to a string (the format is chosen by the `path` extension).
+    ///
+    /// For TOML the doc comments of the type are written as comments.
+    #[allow(unreachable_code)]
+    fn to_string_as<P: AsRef<Path>>(&self, path: P) -> Result<String, Error> {
+        match format_of(path.as_ref()).as_str() {
+            #[cfg(feature = "toml-config")]
+            "TOML" => {
+                super::toml_doc::render(self, None, Some(&Self::config_docs())).map_err(Error::from)
+            }
+
+            #[cfg(feature = "json-config")]
+            "JSON" => serde_json::to_string_pretty(self)
+                .map_err(|e| ConfigError::JsonSerializeError(e.into()))
+                .map_err(Error::from),
+
+            ext => Err(ConfigError::UnsupportedExt(ext.to_owned()).into()),
+        }
+    }
+
+    /// Serializes config to a string using the global config file path format.
+    fn to_string(&self) -> Result<String, Error> {
+        self.to_string_as(Self::path())
+    }
+
     /// Reads config from the file.
     fn read_from<P: AsRef<Path> + Send>(
         path: P,
