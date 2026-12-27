@@ -205,6 +205,92 @@ pub trait ConfigExt:
         }
     }
 
+    /// Synchronously reads config from the file.
+    fn blocking_read_from<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
+        let path = path.as_ref();
+        let contents = std::fs::read_to_string(path).map_err(Error::from)?;
+        Self::parse_as(path, &contents)
+    }
+
+    /// Synchronously reads actual data of the global config file (does not modify the state).
+    fn blocking_read() -> Result<Self, Error> {
+        Self::blocking_read_from(Self::path())
+    }
+
+    /// Synchronously reads config from the file or creates the file with default values.
+    fn blocking_load<P: AsRef<Path>>(path: P) -> Result<Self, Error> {
+        let path = path.as_ref();
+
+        if path.exists() {
+            Self::blocking_read_from(path)
+        } else {
+            let this = Self::default();
+            this.blocking_write(path)?;
+            Ok(this)
+        }
+    }
+
+    /// Synchronously writes config to the file safely using a temp file.
+    #[allow(unreachable_code, unused_variables)]
+    fn blocking_write<P: AsRef<Path>>(&self, path: P) -> Result<(), Error> {
+        let path = path.as_ref();
+
+        let contents: String = match format_of(path).as_str() {
+            #[cfg(feature = "toml-config")]
+            "TOML" => {
+                let old = std::fs::read_to_string(path).ok();
+                super::toml_doc::render(self, old.as_deref(), Some(&Self::config_docs()))
+                    .map_err(Error::from)?
+            }
+
+            #[cfg(feature = "json-config")]
+            "JSON" => serde_json::to_string_pretty(self)
+                .map_err(|e| ConfigError::JsonSerializeError(e.into()))
+                .map_err(Error::from)?,
+
+            ext => return Err(ConfigError::UnsupportedExt(ext.to_owned()).into()),
+        };
+
+        if let Some(parent_dir) = path.parent()
+            && !parent_dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent_dir)?;
+        }
+
+        let tmp_path = path.with_extension(format!(
+            "{}.tmp",
+            path.extension().and_then(|s| s.to_str()).unwrap_or("")
+        ));
+
+        std::fs::write(&tmp_path, &contents)?;
+
+        if let Ok(file) = std::fs::File::open(&tmp_path) {
+            let _ = file.sync_all();
+        }
+
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e.into());
+        }
+
+        Ok(())
+    }
+
+    /// Synchronously saves config to the global config file.
+    ///
+    /// Note: `ConfigMeta` uses async `lock()`, so metadata is updated via `blocking_lock`
+    /// only if your `State` exposes it, or leave `touch()` to the caller / async path.
+    fn blocking_save(&self) -> Result<(), Error> {
+        let path = Self::path();
+
+        if path.as_os_str().is_empty() {
+            return Err(Error::Custom("The config is not initialized".to_owned()));
+        }
+
+        self.blocking_write(&path)?;
+        Ok(())
+    }
+
     /// Returns true if the config file was changed since the last check/save
     /// (the file system is not touched more often than once per `millis`).
     fn check(millis: u64) -> impl Future<Output = Result<bool, Error>> + Send {
